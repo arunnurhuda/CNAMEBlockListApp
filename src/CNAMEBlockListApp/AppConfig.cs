@@ -214,6 +214,8 @@ namespace CNAMEBlockList
 
             _soaRecord = new DnsSOARecordData(dnsServer.ServerDomain, dnsServer.ResponsiblePerson.Address, 1, 14400, 3600, 604800, _blockingAnswerTtl);
             _nsRecord = new DnsNSRecordData(dnsServer.ServerDomain);
+
+            _policySyncConfig = DnsServerPolicySyncConfig.Parse(jsonConfig);
         }
 
         #endregion
@@ -300,6 +302,15 @@ namespace CNAMEBlockList
 
         public DnsSOARecordData SoaRecord
         { get { return _soaRecord; } }
+
+        readonly DnsServerPolicySyncConfig? _policySyncConfig;
+
+        /// <summary>
+        /// Settings for enforcing the DNS server's Allowed zones, Blocked zones and Blocking Bypass
+        /// List, or <c>null</c> when disabled.
+        /// </summary>
+        public DnsServerPolicySyncConfig? PolicySyncConfig
+        { get { return _policySyncConfig; } }
 
         public DnsNSRecordData NsRecord
         { get { return _nsRecord; } }

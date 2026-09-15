@@ -37,7 +37,7 @@ commit `d0484b6` / `d4ca600`, 2026-07-11), targeting **.NET 10**. The official
 ```
 CNAMEBlockListApp/
 ├── src/CNAMEBlockListApp/        app source + shipped dnsApp.config
-├── tests/CNAMEBlockListApp.Tests/ 75 automated tests
+├── tests/CNAMEBlockListApp.Tests/ 106 automated tests
 ├── external/                     official Technitium clones (created by build.ps1)
 ├── build.ps1                     one-shot build, test, package, verify
 ├── README.md
@@ -132,13 +132,14 @@ surface is made discoverable in the two places the console actually renders:
 
 - **`dnsApp.config` is fully commented** — every field, its default and its meaning are visible right
   in the console's config editor, including a `Blocking CNAME` entry with accepted formats.
-- **The app description is live status**, refreshed each time the Apps page loads:
+- **The app description is live status**, refreshed each time the Apps page loads. For example:
 
   ```
   Status: blocking is enabled; blocking CNAME: safe.gig.net.id.; resolved block page
   addresses: safe.gig.net.id -> 1 A / 0 AAAA; blocking answer TTL: 30; groups: 1;
   block lists: 1; blocked domains loaded: 9,548,223; allowed domains loaded: 0;
-  last block list update: 2026-08-28 06:50:06Z
+  last block list update: 2026-08-28 06:50:06Z; next block list check: 2026-08-29 06:50:06Z;
+  dns server policy: synced 2026-09-15 06:08:22Z (1 allowed zones, 1 blocked zones, 1 bypass networks)
   ```
 
 Enable/disable blocking, the CNAME, block list URLs, allow lists and the refresh interval are all
@@ -269,6 +270,20 @@ resolve to its real addresses.
 
 ---
 
+### The DNS server's own Allowed, Blocked and Bypass settings
+
+Built-in blocking must be off for this app's CNAME answers to be reached, and the DNS server only
+enforces its **Allowed** zones, **Blocked** zones and **Blocking Bypass List** while built-in
+blocking is on (`if (_enableBlocking)` in `DnsServer.IsAllowedAsync()` and
+`DnsServer.ProcessBlockedQueryAsync()`). Without help, disabling built-in blocking silently switches
+all three off.
+
+Enable `dnsServerPolicySync` with an API token and the app reads them through the web console API
+(`api/allowed/export`, `api/blocked/export`, `api/settings/get`) on a background timer and enforces
+them itself: bypass clients and allowed zones resolve normally, blocked zones get the CNAME. The
+last good copy is cached on disk for restarts, and a failed sync keeps it in force. See
+[`src/CNAMEBlockListApp/README.md`](src/CNAMEBlockListApp/README.md#dns-server-allowed-zones-blocked-zones-and-blocking-bypass-list).
+
 ## Performance
 
 This is written for an ISP resolver, so the request path does no I/O and no allocation-heavy work:
@@ -330,7 +345,7 @@ No DNSSEC support is claimed for blocked responses.
 & "C:\Program Files\dotnet\dotnet.exe" test tests\CNAMEBlockListApp.Tests\CNAMEBlockListApp.Tests.csproj -c Release
 ```
 
-75 tests: 71 behaviour tests plus 4 package tests (the package tests need
+106 tests: 102 behaviour tests plus 4 package tests (the package tests need
 `output\CNAMEBlockListApp.zip`, which `build.ps1` produces before running them).
 
 The eight required cases are `Test01_…` to `Test08_…` in

@@ -9,8 +9,10 @@ xnxx.com.        30  IN  CNAME  safe.gig.net.id.
 www.xnxx.com.    30  IN  CNAME  safe.gig.net.id.
 ```
 
-> This app works independently of the DNS server's built-in blocking feature. The options configured
-> in the DNS server **Settings** section do not apply to this app.
+> Keep the DNS server's built-in blocking (**Settings → Blocking → Enable Blocking**) **off**: it runs
+> before every app and would answer first. The web console's **Allowed** zones, **Blocked** zones and
+> **Blocking Bypass List** stop working when it is off, unless you enable
+> [`dnsServerPolicySync`](#dns-server-allowed-zones-blocked-zones-and-blocking-bypass-list).
 
 ## How a blocked answer is built
 
@@ -77,6 +79,7 @@ safe.gig.net.id.   30  IN  A      157.20.90.90
 | `allowTxtBlockingReport` | `true` | Answer `TXT` queries with a blocking report. |
 | `allowExtendedDnsError` | `true` | Attach EDE InfoCode 15 (Blocked) to blocked responses. |
 | `setRecursionAvailable` | `false` | Set the RA flag on blocked responses. See below. |
+| `dnsServerPolicySync` | disabled | Enforce the web console's Allowed zones, Blocked zones and Blocking Bypass List. See below. |
 | `logBlockedQueries` | `false` | Log every blocked query. Very noisy on a busy resolver. |
 | `blockListUrlUpdateIntervalHours` / `Minutes` | `24` / `0` | How often list URLs are checked. |
 | `blockListUrlRetryIntervalMinutes` | `15` | Retry delay after a failed download. |
@@ -259,3 +262,60 @@ last block list update: 2026-08-28 06:50:06Z; next block list check: 2026-08-29 
 
 To force an immediate refresh, open the app's **Config** and click **Save** without changes: that
 re-initializes the app, which re-checks every list.
+
+## DNS server Allowed zones, Blocked zones and Blocking Bypass List
+
+The DNS server enforces its own **Allowed** zones, **Blocked** zones and **Blocking Bypass List**
+only while **Settings → Blocking → Enable Blocking** is on — all three checks sit inside
+`if (_enableBlocking)` in `DnsServer.IsAllowedAsync()` and `DnsServer.ProcessBlockedQueryAsync()`.
+But built-in blocking has to be **off** for this app, because it runs before every app and would
+answer NXDOMAIN / NODATA first. Turning it off therefore silently disables all three.
+
+`dnsServerPolicySync` fixes that: the app reads the three lists from the web console API in the
+background and enforces them itself. Keep managing them in the web console exactly as before.
+
+```json
+"dnsServerPolicySync": {
+  "enabled": true,
+  "webServiceUrl": "http://127.0.0.1:5380/",
+  "apiToken": "<token>",
+  "syncIntervalSeconds": 60
+}
+```
+
+| Web console setting | Effect with sync enabled |
+|---|---|
+| Blocking Bypass List (client IP / network) | that client is never blocked, by any list |
+| Allowed zone | the zone and everything below it resolves normally, overriding every block list |
+| Blocked zone | the zone and everything below it is answered with the **CNAME** (and address), never NXDOMAIN |
+
+Priority is the same as the DNS server's: bypass and allowed win over blocked. A client in an app
+group with `enableBlocking: false` is not blocked by Blocked zones either. The blocking CNAME target
+is never blocked, even if a Blocked zone covers it.
+
+### API token
+
+Web console → **Administration → Sessions → Create Token**. The app only reads, so a dedicated user
+with **View** permission on **Allowed**, **Blocked** and **Settings** is enough:
+
+| Endpoint | Permission | Used for |
+|---|---|---|
+| `api/allowed/export` | Allowed: View | Allowed zones |
+| `api/blocked/export` | Blocked: View | Blocked zones |
+| `api/settings/get` | Settings: View | `blockingBypassList` |
+
+Set `syncAllowedZones`, `syncBlockedZones` or `syncBlockingBypassList` to `false` to skip an
+endpoint and drop that permission.
+
+### Behaviour
+
+- Syncing runs on a background timer; a DNS request only reads an immutable in-memory snapshot.
+- The last good snapshot is written to `dns-server-policy.json` in the app folder and loaded at
+  startup, so bypass and allowed entries apply immediately after a restart, before the web console
+  has answered.
+- A failed sync (web console down, bad token) keeps the previous snapshot in force. A bad token is
+  detected even though the export endpoints answer it with HTTP 200 and a JSON error body, so it can
+  never be mistaken for an empty list.
+- Failures are logged once, not every interval, and recovery is logged.
+- The app description in the web console shows the sync state, for example
+  `dns server policy: synced 2026-09-15 06:00:00Z (1 allowed zones, 1 blocked zones, 1 bypass networks)`.

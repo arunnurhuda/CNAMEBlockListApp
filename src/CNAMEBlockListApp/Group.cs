@@ -286,6 +286,13 @@ namespace CNAMEBlockList
         public CNameTarget CNameTarget
         { get { return _cnameTarget; } }
 
+        /// <summary>
+        /// The entry used for matches that did not come from a list URL, carrying this group's
+        /// blocking CNAME target.
+        /// </summary>
+        public UrlEntry InlineEntry
+        { get { return _inlineEntry; } }
+
         public Uri[] AllowListUrls
         { get { return _allowListUrls; } }
 

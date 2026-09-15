@@ -68,6 +68,18 @@ namespace CNAMEBlockList
         //config reloads so a reload does not lose the already resolved block page addresses
         Dictionary<string, CNameTargetResolver> _cnameTargetResolvers = [];
 
+        //the DNS server's own Allowed zones, Blocked zones and Blocking Bypass List, enforced by this
+        //app because the DNS server stops enforcing them once its built-in blocking is disabled
+        volatile DnsServerPolicySync? _policySync;
+
+        /// <summary>
+        /// Creates the policy source for a config; replaced by tests to avoid a live web console.
+        /// </summary>
+        internal Func<DnsServerPolicySyncConfig, IDnsServerPolicySource> PolicySourceFactory { get; set; } = static config => new DnsServerWebApiPolicySource(config);
+
+        internal DnsServerPolicySync? PolicySync
+        { get { return _policySync; } }
+
         Timer? _blockListUrlUpdateTimer;
         DateTime _blockListUrlLastUpdatedOn;
         DateTime _nextBlockListCheckOn = DateTime.MinValue;
@@ -90,6 +102,10 @@ namespace CNAMEBlockList
                 _blockListUrlUpdateTimer.Dispose();
                 _blockListUrlUpdateTimer = null;
             }
+
+            DnsServerPolicySync? policySync = _policySync;
+            _policySync = null;
+            policySync?.Dispose();
         }
 
         #endregion
@@ -601,6 +617,23 @@ namespace CNAMEBlockList
             //publish the new config atomically; in flight requests keep using the previous snapshot
             _config = appConfig;
 
+            //(re)start enforcing the DNS server's Allowed zones, Blocked zones and Blocking Bypass List.
+            //The new instance loads the cached policy before it replaces the old one, so enforcement
+            //never lapses during a config reload.
+            {
+                DnsServerPolicySync? newPolicySync = null;
+
+                if (appConfig.PolicySyncConfig is not null)
+                {
+                    newPolicySync = new DnsServerPolicySync(dnsServer, PolicySourceFactory(appConfig.PolicySyncConfig), appConfig.PolicySyncConfig.SyncInterval);
+                    newPolicySync.Start();
+                }
+
+                DnsServerPolicySync? oldPolicySync = _policySync;
+                _policySync = newPolicySync;
+                oldPolicySync?.Dispose();
+            }
+
             dnsServer.WriteLog(APP_NAME + " app started. Blocking CNAME: " + appConfig.CNameTarget.PresentationName + "; blocking answer TTL: " + appConfig.BlockingAnswerTtl + "; groups: " + appConfig.Groups.Count);
 
             foreach (KeyValuePair<string, Group> group in appConfig.Groups)
@@ -698,6 +731,17 @@ namespace CNAMEBlockList
             if (config.ProtectBlockingCNameTarget && config.IsBlockingCNameTarget(domain))
                 return Task.FromResult(true);
 
+            //the DNS server's Blocking Bypass List and Allowed zones. Returning true here skips every
+            //blocking handler, exactly like the DNS server's own checks would with blocking enabled.
+            DnsServerPolicySync? policySync = _policySync;
+            if (policySync is not null)
+            {
+                DnsServerPolicy policy = policySync.Policy;
+
+                if (policy.IsBypassed(remoteEP.Address) || policy.IsAllowed(domain, out _))
+                    return Task.FromResult(true);
+            }
+
             Group? group = GetGroup(config, request, remoteEP);
             if (group is null)
                 return Task.FromResult(false);
@@ -719,8 +763,25 @@ namespace CNAMEBlockList
             DnsQuestionRecord question = request.Question[0];
             string domain = question.Name.ToLowerInvariant();
 
-            if (!group.IsZoneBlocked(domain, out string? blockedDomain, out string? blockedRegex, out UrlEntry? blockListUrl))
+            string? blockedDomain;
+            string? blockedRegex;
+            UrlEntry? blockListUrl;
+            bool fromServerBlockedZone = false;
+
+            //the DNS server's Blocked zones, answered with this group's CNAME instead of the server's
+            //own blocking type
+            DnsServerPolicySync? policySync = _policySync;
+            if ((policySync is not null) && policySync.Policy.IsBlocked(domain, out string? blockedZone))
+            {
+                blockedDomain = blockedZone;
+                blockedRegex = null;
+                blockListUrl = group.InlineEntry;
+                fromServerBlockedZone = true;
+            }
+            else if (!group.IsZoneBlocked(domain, out blockedDomain, out blockedRegex, out blockListUrl))
+            {
                 return Task.FromResult<DnsDatagram?>(null);
+            }
 
             CNameTarget target = blockListUrl!.CNameTarget;
 
@@ -729,6 +790,9 @@ namespace CNAMEBlockList
                 StringBuilder sb = new StringBuilder(160);
 
                 sb.Append("source=cname-block-list; group=").Append(group.Name);
+
+                if (fromServerBlockedZone)
+                    sb.Append("; list=dns-server-blocked-zone");
 
                 if (blockedRegex is null)
                 {
@@ -834,7 +898,7 @@ namespace CNAMEBlockList
         #region properties
 
         public string Description
-        { get { return "Blocks domain names using block lists and answers blocked queries with a CNAME record pointing to a configurable hostname (default: " + CNameTarget.DEFAULT_TARGET + ") instead of NXDOMAIN, NODATA or 0.0.0.0.\n\nStatus: " + _status; } }
+        { get { return "Blocks domain names using block lists and answers blocked queries with a CNAME record pointing to a configurable hostname (default: " + CNameTarget.DEFAULT_TARGET + ") instead of NXDOMAIN, NODATA or 0.0.0.0.\n\nStatus: " + _status + "; dns server policy: " + (_policySync?.Status ?? "off"); } }
 
         /// <summary>
         /// The DNS server sorts blocking handlers by this value ascending and returns the first
